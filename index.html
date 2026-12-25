@@ -78,6 +78,13 @@
     justify-content: space-between;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     font-size: 13px;
+    transition: transform 0.28s ease, opacity 0.24s ease;
+  }
+
+  .toolbar.chrome-hidden {
+    transform: translateY(-110%);
+    opacity: 0;
+    pointer-events: none;
   }
 
   .toolbar-group {
@@ -377,6 +384,56 @@
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     font-size: 13px;
+    transition: transform 0.28s ease, opacity 0.24s ease;
+  }
+
+  #audioBar.chrome-hidden {
+    transform: translate(-50%, 160%);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  #controlsPeek {
+    position: fixed;
+    right: 12px;
+    bottom: max(12px, env(safe-area-inset-bottom));
+    z-index: 290;
+    width: 36px;
+    height: 36px;
+    border-radius: 999px;
+    background: var(--indigo);
+    color: #FAF5E8;
+    border: 1.5px solid rgba(250, 245, 232, 0.3);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 16px;
+    font-weight: 700;
+    line-height: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transform: scale(0.88);
+    transition: opacity 0.22s ease, transform 0.22s ease;
+  }
+
+  #controlsPeek.visible {
+    opacity: 0.48;
+    pointer-events: auto;
+    transform: scale(1);
+  }
+
+  #controlsPeek.visible:hover,
+  #controlsPeek.visible:active {
+    opacity: 0.92;
+  }
+
+  [data-theme="bedtime"] #controlsPeek {
+    background: #1A2438;
+    color: #E8D9BE;
+    border-color: rgba(226, 139, 83, 0.45);
   }
 
   [data-theme="bedtime"] #audioBar {
@@ -465,7 +522,7 @@
   }
 
   @media print {
-    .toolbar, #progress, #lightbox, #audioBar, .listen-btn, .tap-hint { display: none; }
+    .toolbar, #progress, #lightbox, #audioBar, #controlsPeek, .listen-btn, .tap-hint { display: none; }
     body { background: #fff; color: #000; font-size: 12pt; padding-bottom: 0; }
     .book-wrap { max-width: 100%; padding: 0; }
     .plate { break-inside: avoid; }
@@ -835,6 +892,7 @@
   <button id="barSpeed" title="Change narration speed">1.0x</button>
   <button id="barFollow" title="Auto-scroll with active word">Follow: On</button>
 </div>
+<button id="controlsPeek" type="button" aria-label="Show reading and audio controls" title="Show controls">⋯</button>
 
 <div id="lightbox" aria-hidden="true">
   <img id="lightbox-img" src="" alt="" />
@@ -888,21 +946,9 @@
     e.target.textContent = "✓ Saved!";
     setTimeout(() => { e.target.textContent = prev; }, 1400);
   };
-  document.getElementById("resumePlace").onclick = () => {
-    if (state.savedY !== null) window.scrollTo({ top: state.savedY, behavior: "smooth" });
-  };
-  document.getElementById("chapterJump").onchange = (e) => {
-    if (e.target.value) {
-      const el = document.querySelector(e.target.value);
-      if (el) el.scrollIntoView({ behavior: "smooth" });
-    }
-  };
-  window.addEventListener("scroll", () => {
-    const docH = document.documentElement.scrollHeight - window.innerHeight;
-    const pct = docH > 0 ? (window.scrollY / docH) * 100 : 0;
-    document.getElementById("progress").style.width = pct + "%";
-  });
-
+  const toolbarEl = document.querySelector(".toolbar");
+  const audioBarEl = document.getElementById("audioBar");
+  const controlsPeek = document.getElementById("controlsPeek");
   const audio = document.getElementById("narrator");
   const barPlay = document.getElementById("barPlay");
   const barMeta = document.getElementById("audioMeta");
@@ -910,6 +956,120 @@
   let currentChapter = 1;
   let activeSpan = null;
   let chapterWords = {};
+
+  let topHidden = false;
+  let bottomHidden = false;
+  let isActivelyScrolling = false;
+  let scrollIdleTimer = null;
+  let peekAutoHideTimer = null;
+  let lastScrollY = window.scrollY;
+
+  const renderChrome = () => {
+    if (toolbarEl) toolbarEl.classList.toggle("chrome-hidden", topHidden);
+    if (audioBarEl) audioBarEl.classList.toggle("chrome-hidden", bottomHidden);
+    if (controlsPeek) {
+      const showPeek = (topHidden || bottomHidden) && !isActivelyScrolling;
+      controlsPeek.classList.toggle("visible", showPeek);
+    }
+  };
+
+  const clearPeekTimer = () => {
+    if (peekAutoHideTimer) {
+      clearTimeout(peekAutoHideTimer);
+      peekAutoHideTimer = null;
+    }
+  };
+
+  const hideChrome = (hideTop = true, hideBottom = true) => {
+    clearPeekTimer();
+    if (hideTop) topHidden = true;
+    if (hideBottom) bottomHidden = true;
+    renderChrome();
+  };
+
+  const showChrome = (autoHideIfPlaying = true) => {
+    clearPeekTimer();
+    topHidden = false;
+    bottomHidden = false;
+    renderChrome();
+    if (autoHideIfPlaying && !audio.paused) {
+      peekAutoHideTimer = setTimeout(() => {
+        if (!audio.paused) hideChrome(true, true);
+      }, 4000);
+    }
+  };
+
+  const refreshPlayingHideTimer = () => {
+    if (!audio.paused && (!topHidden || !bottomHidden)) {
+      clearPeekTimer();
+      peekAutoHideTimer = setTimeout(() => {
+        if (!audio.paused) hideChrome(true, true);
+      }, 4000);
+    }
+  };
+
+  [toolbarEl, audioBarEl].forEach((el) => {
+    if (!el) return;
+    ["pointerdown", "input", "change"].forEach((ev) => {
+      el.addEventListener(ev, refreshPlayingHideTimer, { passive: true });
+    });
+  });
+
+  if (controlsPeek) {
+    controlsPeek.addEventListener("click", (e) => {
+      e.stopPropagation();
+      showChrome(true);
+    });
+  }
+
+  document.getElementById("resumePlace").onclick = () => {
+    if (state.savedY !== null) {
+      window.scrollTo({ top: state.savedY, behavior: "smooth" });
+      setTimeout(() => hideChrome(true, true), 450);
+    }
+  };
+  document.getElementById("chapterJump").onchange = (e) => {
+    if (e.target.value) {
+      const el = document.querySelector(e.target.value);
+      if (el) el.scrollIntoView({ behavior: "smooth" });
+      setTimeout(() => hideChrome(true, true), 450);
+    }
+  };
+  window.addEventListener("scroll", () => {
+    const y = window.scrollY;
+    const delta = y - lastScrollY;
+    lastScrollY = y;
+
+    const docH = document.documentElement.scrollHeight - window.innerHeight;
+    const pct = docH > 0 ? (y / docH) * 100 : 0;
+    document.getElementById("progress").style.width = pct + "%";
+
+    isActivelyScrolling = true;
+    clearTimeout(scrollIdleTimer);
+    scrollIdleTimer = setTimeout(() => {
+      isActivelyScrolling = false;
+      renderChrome();
+    }, 400);
+
+    if (!audio.paused) {
+      hideChrome(true, true);
+      return;
+    }
+
+    if (y <= 24) {
+      showChrome(false);
+    } else if (delta > 6) {
+      hideChrome(true, true);
+    } else if (delta < -6) {
+      bottomHidden = true;
+      if (delta < -28) {
+        topHidden = false;
+      }
+      renderChrome();
+    } else {
+      renderChrome();
+    }
+  }, { passive: true });
 
   for (let c = 1; c <= 8; c++) {
     chapterWords[c] = Array.from(document.querySelectorAll(`.w[data-c="${c}"]`)).map((el) => ({
@@ -986,10 +1146,26 @@
 
   document.addEventListener("click", (e) => {
     const w = e.target.closest(".w");
-    if (!w) return;
-    const ch = parseInt(w.dataset.c, 10);
-    const s = parseFloat(w.dataset.s);
-    loadChapter(ch, s, true);
+    if (w) {
+      const ch = parseInt(w.dataset.c, 10);
+      const s = parseFloat(w.dataset.s);
+      loadChapter(ch, s, true);
+      return;
+    }
+    if (
+      e.target.closest(".zoomable, .toolbar, #audioBar, #controlsPeek, #lightbox, button, select, input, a")
+    ) {
+      return;
+    }
+    const sel = window.getSelection();
+    if (sel && sel.toString()) {
+      return;
+    }
+    if (topHidden || bottomHidden) {
+      showChrome(true);
+    } else if (window.scrollY > 24 || !audio.paused) {
+      hideChrome(true, true);
+    }
   });
 
   barPlay.onclick = () => {
@@ -1025,8 +1201,14 @@
     if (audio.duration) audio.currentTime = (barScrub.value / 100) * audio.duration;
   };
 
-  audio.addEventListener("play", updateChapterButtons);
-  audio.addEventListener("pause", updateChapterButtons);
+  audio.addEventListener("play", () => {
+    updateChapterButtons();
+    hideChrome(true, true);
+  });
+  audio.addEventListener("pause", () => {
+    clearPeekTimer();
+    updateChapterButtons();
+  });
   audio.addEventListener("ended", () => {
     clearHighlight();
     if (currentChapter < 8 && currentChapter !== 5) {
@@ -1034,6 +1216,8 @@
       if (nextEl && state.follow) nextEl.scrollIntoView({ behavior: "smooth" });
       loadChapter(currentChapter + 1, 0, true);
     } else {
+      clearPeekTimer();
+      showChrome(false);
       updateChapterButtons();
     }
   });
